@@ -3,9 +3,17 @@
 # ===================================================================
 # This script applies monthly delta shifts (temperature offsets and 
 # precipitation percentage changes) followed by drought simulation
-# (redistributing spring/summer precipitation to fall/winter).
+# (redistributing precipitation from drought months to wet months).
 #
-# Author: Modified version with JSON metadata output
+# Season definitions are now read from a user-supplied CSV file with
+# three columns:
+#   month             - integer 1-12
+#   droughtFlag       - 1 = remove precipitation from this month,
+#                       0 = add precipitation to this month
+#   addToPreviousYear - 1 = attribute this month to the previous
+#                       season-year (e.g. Jan/Feb), 0 = current year
+#
+# Author: Modified version with user-defined season file
 # Date: 2025
 # ===================================================================
 
@@ -27,10 +35,11 @@ parse_date_flexible <- function(date_strings) {
 }
 
 # Main function
-drought_simulation_with_shifts <- function(input_file = "short.csv",
-                                          output_file = "daily_weather_scenario.csv",
-                                          delta_file = "monthly_delta_shifts.csv",
-                                          drought_factor = 0.75) {
+drought_simulation_with_shifts <- function(input_file    = "short.csv",
+                                           output_file   = "dailyWeatherScenario.csv",
+                                           delta_file    = "MonthlyDeltaShifts.csv",
+                                           season_file   = "droughtSeasons.csv",
+                                           drought_factor = 0.75) {
   
   # Load required libraries
   if (!require(lubridate)) {
@@ -45,219 +54,237 @@ drought_simulation_with_shifts <- function(input_file = "short.csv",
   cat("=== DROUGHT SIMULATION WITH DELTA SHIFTS ===\n")
   cat("This function applies a two-stage transformation:\n")
   cat("  Stage 1: Monthly delta shifts (climate change projections)\n")
-  cat("  Stage 2: Drought simulation (seasonal precipitation redistribution)\n\n")
+  cat("  Stage 2: Drought simulation (user-defined seasonal precipitation redistribution)\n\n")
   
+  # ===================================================================
   # Validate parameters
-  if (!is.character(input_file) || !is.character(output_file) || !is.character(delta_file)) {
-    stop("File paths must be character strings. 
-Please ensure dates are in year-month-day format.")
+  # ===================================================================
+  if (!is.character(input_file) || !is.character(output_file) ||
+      !is.character(delta_file) || !is.character(season_file)) {
+    stop("File paths must be character strings.")
   }
   
-  # Validate drought factor
   if (drought_factor < 0 || drought_factor > 1) {
     stop("drought_factor must be between 0 and 1")
   }
   
-  # Check input files exist
-  if (!file.exists(input_file)) {
-    stop(paste("Input file not found:", input_file))
-  }
-  if (!file.exists(delta_file)) {
-    stop(paste("Delta shifts file not found:", delta_file))
+  for (f in c(input_file, delta_file, season_file)) {
+    if (!file.exists(f)) stop(paste("File not found:", f))
   }
   
-  # Read the input file
+  # ===================================================================
+  # Read and validate season definition file
+  # ===================================================================
+  cat("Reading season definitions from:", season_file, "\n")
+  season_def <- read.csv(season_file, stringsAsFactors = FALSE)
+  
+  # Case-insensitive column matching
+  snames <- names(season_def)
+  month_scol  <- snames[grep("^month$",             snames, ignore.case = TRUE)]
+  drought_col <- snames[grep("^droughtflag$",       snames, ignore.case = TRUE)]
+  prev_col    <- snames[grep("^addtopreviousyear$", snames, ignore.case = TRUE)]
+  
+  if (length(month_scol) == 0 || length(drought_col) == 0 || length(prev_col) == 0) {
+    stop("Season file must contain columns: 'month', 'droughtFlag', 'addToPreviousYear' (case insensitive)")
+  }
+  
+  # Standardise column names
+  names(season_def)[names(season_def) == month_scol[1]]  <- "month"
+  names(season_def)[names(season_def) == drought_col[1]] <- "droughtFlag"
+  names(season_def)[names(season_def) == prev_col[1]]    <- "addToPreviousYear"
+  
+  season_def$month             <- as.integer(season_def$month)
+  season_def$droughtFlag       <- as.integer(season_def$droughtFlag)
+  season_def$addToPreviousYear <- as.integer(season_def$addToPreviousYear)
+  
+  if (!all(season_def$month %in% 1:12)) {
+    stop("Season file 'month' column must contain integers 1-12")
+  }
+  if (!all(season_def$droughtFlag %in% c(0, 1))) {
+    stop("Season file 'droughtFlag' column must contain only 0 or 1")
+  }
+  if (!all(season_def$addToPreviousYear %in% c(0, 1))) {
+    stop("Season file 'addToPreviousYear' column must contain only 0 or 1")
+  }
+  if (nrow(season_def) != 12) {
+    stop("Season file must contain exactly 12 rows (one per month)")
+  }
+  
+  # Derive month vectors from the definition file
+  drought_months  <- season_def$month[season_def$droughtFlag == 1]        # precipitation removed
+  wet_months      <- season_def$month[season_def$droughtFlag == 0]        # precipitation added
+  prev_year_months <- season_def$month[season_def$addToPreviousYear == 1] # attributed to prior season-year
+  
+  cat("Drought months (precipitation reduced):   ", paste(drought_months,  collapse = ", "), "\n")
+  cat("Wet months    (precipitation increased):  ", paste(wet_months,     collapse = ", "), "\n")
+  cat("Months attributed to previous season-year:", paste(prev_year_months, collapse = ", "), "\n\n")
+  
+  if (length(drought_months) == 0) stop("No drought months defined (droughtFlag == 1) in season file")
+  if (length(wet_months)     == 0) stop("No wet months defined (droughtFlag == 0) in season file")
+  
+  # ===================================================================
+  # Read input weather data
+  # ===================================================================
   cat("Reading input file:", input_file, "\n")
   data <- read.csv(input_file, stringsAsFactors = FALSE)
   
-  if (nrow(data) == 0) {
-    stop("Input file is empty")
-  }
+  if (nrow(data) == 0) stop("Input file is empty")
   
-  # Find columns (case insensitive)
-  date_col <- names(data)[grep("^date$", names(data), ignore.case = TRUE)]
-  precip_col <- names(data)[grep("^precip", names(data), ignore.case = TRUE)]
-  temp_col <- names(data)[grep("temperature|temp", names(data), ignore.case = TRUE)]
+  # Case-insensitive column matching
+  date_col   <- names(data)[grep("^date$",              names(data), ignore.case = TRUE)]
+  precip_col <- names(data)[grep("^precip",             names(data), ignore.case = TRUE)]
+  temp_col   <- names(data)[grep("temperature|^temp$",  names(data), ignore.case = TRUE)]
   
-  if (length(date_col) == 0) {
-    stop("Could not find 'date' column in the input file")
-  }
-  if (length(precip_col) == 0) {
-    stop("Could not find 'precipitation' column in the input file")
-  }
-  if (length(temp_col) == 0) {
-    stop("Could not find 'temperature' column in the input file")
-  }
+  if (length(date_col)   == 0) stop("Could not find 'date' column in the input file")
+  if (length(precip_col) == 0) stop("Could not find 'precipitation' column in the input file")
+  if (length(temp_col)   == 0) stop("Could not find 'temperature' column in the input file")
   
-  date_col <- date_col[1]
+  date_col   <- date_col[1]
   precip_col <- precip_col[1]
-  temp_col <- temp_col[1]
+  temp_col   <- temp_col[1]
   
   cat("Using columns:", date_col, ",", precip_col, ", and", temp_col, "\n")
   
+  # Parse and standardise
+  data$Date           <- parse_date_flexible(data[[date_col]])
+  data$precipitation  <- as.numeric(data[[precip_col]])
+  data$air_temperature <- as.numeric(data[[temp_col]])
+  
+  # Remove invalid rows
+  invalid <- is.na(data$Date) | is.na(data$precipitation) | is.na(data$air_temperature)
+  if (any(invalid)) {
+    cat("Warning: Removing", sum(invalid), "rows with invalid/missing data\n")
+    data <- data[!invalid, ]
+  }
+  
+  data$Year  <- year(data$Date)
+  data$Month <- month(data$Date)
+  
+  # ===================================================================
   # Read monthly delta shifts
+  # ===================================================================
   cat("Reading monthly delta shifts from:", delta_file, "\n")
   delta_shifts <- read.csv(delta_file, stringsAsFactors = FALSE)
   
-  # Validate delta shifts file (case insensitive check)
   delta_names <- names(delta_shifts)
-  month_col <- delta_names[grep("^month$", delta_names, ignore.case = TRUE)]
-  ppct_col <- delta_names[grep("^ppctchange$", delta_names, ignore.case = TRUE)]
-  toff_col <- delta_names[grep("^toff", delta_names, ignore.case = TRUE)]
+  month_dcol <- delta_names[grep("^month$",      delta_names, ignore.case = TRUE)]
+  ppct_col   <- delta_names[grep("^ppctchange$", delta_names, ignore.case = TRUE)]
+  toff_col   <- delta_names[grep("^toff",        delta_names, ignore.case = TRUE)]
   
-  if (length(month_col) == 0 || length(ppct_col) == 0 || length(toff_col) == 0) {
+  if (length(month_dcol) == 0 || length(ppct_col) == 0 || length(toff_col) == 0) {
     stop("Delta shifts file must contain 'Month', 'PPctChange', and 'Toffset' columns (case insensitive)")
   }
   
-  # Rename to standard names
-  names(delta_shifts)[grep("^month$", names(delta_shifts), ignore.case = TRUE)] <- "Month"
+  names(delta_shifts)[grep("^month$",      names(delta_shifts), ignore.case = TRUE)] <- "Month"
   names(delta_shifts)[grep("^ppctchange$", names(delta_shifts), ignore.case = TRUE)] <- "PPctChange"
-  names(delta_shifts)[grep("^toff", names(delta_shifts), ignore.case = TRUE)] <- "Toffset"
+  names(delta_shifts)[grep("^toff",        names(delta_shifts), ignore.case = TRUE)] <- "Toffset"
   
-  # Parse dates and values
-  data$Date <- parse_date_flexible(data[[date_col]])
-  data$precipitation <- as.numeric(data[[precip_col]])
-  data$air_temperature <- as.numeric(data[[temp_col]])
+  # ===================================================================
+  # STEP 1: Apply delta shifts
+  # ===================================================================
+  cat("\nApplying delta shifts...\n")
   
-  # Remove rows with invalid data
-  invalid_dates <- is.na(data$Date)
-  invalid_precip <- is.na(data$precipitation)
-  invalid_temp <- is.na(data$air_temperature)
-  
-  if (sum(invalid_dates) > 0) {
-    cat("Warning: Removing", sum(invalid_dates), "rows with invalid dates\n")
-  }
-  if (sum(invalid_precip) > 0) {
-    cat("Warning: Removing", sum(invalid_precip), "rows with invalid precipitation\n")
-  }
-  if (sum(invalid_temp) > 0) {
-    cat("Warning: Removing", sum(invalid_temp), "rows with invalid temperature\n")
-  }
-  
-  data <- data[!invalid_dates & !invalid_precip & !invalid_temp, ]
-  
-  if (nrow(data) == 0) {
-    stop("No valid data remaining after removing invalid rows")
-  }
-  
-  # Extract month and year from date
-  data$Month <- month(data$Date)
-  data$Year <- year(data$Date)
-  
-  # Initialize delta-shifted columns
-  data$precipitation_ds <- data$precipitation
+  data$precipitation_ds   <- data$precipitation
   data$air_temperature_ds <- data$air_temperature
   
-  # ===================================================================
-  # STEP 1: Apply monthly delta shifts
-  # ===================================================================
-  cat("\nApplying monthly delta shifts...\n")
-  
-  for (i in 1:nrow(data)) {
-    current_month <- data$Month[i]
+  for (i in seq_len(nrow(data))) {
+    month_shifts <- delta_shifts[delta_shifts$Month == data$Month[i], ]
+    if (nrow(month_shifts) == 0) next
     
-    month_shifts <- delta_shifts[delta_shifts$Month == current_month, ]
-    
-    if (nrow(month_shifts) == 0) {
-      warning(paste("No delta shifts found for month", current_month, 
-                   "Using original values."))
-      next
-    }
-    
-    pct_change <- month_shifts$PPctChange[1]
+    pct_change  <- month_shifts$PPctChange[1]
     temp_offset <- month_shifts$Toffset[1]
     
-    # Apply precipitation multiplier only for days with precipitation > 0
+    # Precipitation: only modify wet days
     if (data$precipitation[i] > 0) {
       data$precipitation_ds[i] <- data$precipitation[i] * (100 + pct_change) / 100
     }
     
-    # Apply temperature offset to all days
+    # Temperature: modify every day
     data$air_temperature_ds[i] <- data$air_temperature[i] + temp_offset
   }
   
   cat("Delta shifts applied successfully.\n")
-  cat("Original total precipitation:", round(sum(data$precipitation, na.rm = TRUE), 4), "\n")
-  cat("Delta-shifted total precipitation:", round(sum(data$precipitation_ds, na.rm = TRUE), 4), "\n")
-  cat("Original mean temperature:", round(mean(data$air_temperature, na.rm = TRUE), 4), "\n")
-  cat("Delta-shifted mean temperature:", round(mean(data$air_temperature_ds, na.rm = TRUE), 4), "\n")
+  cat("Original total precipitation:      ", round(sum(data$precipitation,    na.rm = TRUE), 4), "\n")
+  cat("Delta-shifted total precipitation: ", round(sum(data$precipitation_ds, na.rm = TRUE), 4), "\n")
+  cat("Original mean temperature:         ", round(mean(data$air_temperature,    na.rm = TRUE), 4), "\n")
+  cat("Delta-shifted mean temperature:    ", round(mean(data$air_temperature_ds, na.rm = TRUE), 4), "\n")
   
   # ===================================================================
-  # STEP 2: Apply drought simulation to delta-shifted precipitation
+  # STEP 2: Apply drought simulation using user-defined season file
   # ===================================================================
-  cat("\nApplying drought simulation to delta-shifted precipitation...\n")
+  cat("\nApplying drought simulation using season definitions from:", season_file, "\n")
   
-  # Assign seasons
-  data$Season <- ifelse(data$Month %in% 3:8, "springSummer", "fallWinter")
+  # Assign season label to each day based on droughtFlag
+  data$Season <- ifelse(data$Month %in% drought_months, "droughtMonths", "wetMonths")
   
-  # Assign season year
-  data$SeasonYear <- ifelse(data$Season == "fallWinter" & data$Month %in% 1:2, 
-                           data$Year - 1, 
-                           data$Year)
+  # Assign season-year: months flagged addToPreviousYear == 1 are
+  # attributed to the prior year's season group
+  data$SeasonYear <- ifelse(data$Month %in% prev_year_months,
+                            data$Year - 1,
+                            data$Year)
   
-  # Calculate seasonal precipitation totals using delta-shifted values
-  seasonal_totals <- aggregate(precipitation_ds ~ SeasonYear + Season, 
-                              data = data, FUN = sum, na.rm = TRUE)
+  # Seasonal totals of delta-shifted precipitation
+  seasonal_totals <- aggregate(precipitation_ds ~ SeasonYear + Season,
+                               data = data, FUN = sum, na.rm = TRUE)
   
-  # Reshape to get spring/summer and fall/winter totals
-  seasonal_wide <- reshape(seasonal_totals, 
-                          idvar = "SeasonYear", 
-                          timevar = "Season", 
-                          direction = "wide")
+  # Reshape to wide format
+  seasonal_wide <- reshape(seasonal_totals,
+                           idvar    = "SeasonYear",
+                           timevar  = "Season",
+                           direction = "wide")
   
-  # Rename columns
-  if ("precipitation_ds.springSummer" %in% names(seasonal_wide)) {
-    names(seasonal_wide)[names(seasonal_wide) == "precipitation_ds.springSummer"] <- "springSummer_total"
+  # Rename reshaped columns to short, predictable names
+  if ("precipitation_ds.droughtMonths" %in% names(seasonal_wide)) {
+    names(seasonal_wide)[names(seasonal_wide) == "precipitation_ds.droughtMonths"] <- "droughtMonths_total"
   } else {
-    seasonal_wide$springSummer_total <- 0
+    seasonal_wide$droughtMonths_total <- 0
   }
   
-  if ("precipitation_ds.fallWinter" %in% names(seasonal_wide)) {
-    names(seasonal_wide)[names(seasonal_wide) == "precipitation_ds.fallWinter"] <- "fallWinter_total"
+  if ("precipitation_ds.wetMonths" %in% names(seasonal_wide)) {
+    names(seasonal_wide)[names(seasonal_wide) == "precipitation_ds.wetMonths"] <- "wetMonths_total"
   } else {
-    seasonal_wide$fallWinter_total <- 0
+    seasonal_wide$wetMonths_total <- 0
   }
   
   seasonal_wide[is.na(seasonal_wide)] <- 0
   
-  # Calculate precipitation to shift
-  seasonal_wide$p2shift <- seasonal_wide$springSummer_total * (1 - drought_factor)
+  # Amount of precipitation to shift away from drought months
+  seasonal_wide$p2shift <- seasonal_wide$droughtMonths_total * (1 - drought_factor)
   
-  # Initialize drought-adjusted columns
+  # Initialise drought-adjusted columns
   data$drought_precipitation_ds <- data$precipitation_ds
-  data$drought_scaling_factor <- 1.0
+  data$drought_scaling_factor   <- 1.0
   
-  # Process each season year
-  for (year in unique(seasonal_wide$SeasonYear)) {
-    year_data <- seasonal_wide[seasonal_wide$SeasonYear == year, ]
-    
+  # Process each season-year
+  for (yr in unique(seasonal_wide$SeasonYear)) {
+    year_data <- seasonal_wide[seasonal_wide$SeasonYear == yr, ]
     if (nrow(year_data) == 0) next
     
-    p2shift <- year_data$p2shift
-    fallWinter_total <- year_data$fallWinter_total
-    springSummer_total <- year_data$springSummer_total
+    p2shift          <- year_data$p2shift
+    wetMonths_total  <- year_data$wetMonths_total
     
-    # Reduce spring/summer precipitation
-    spring_summer_mask <- data$SeasonYear == year & data$Season == "springSummer"
-    if (sum(spring_summer_mask) > 0) {
-      data$drought_precipitation_ds[spring_summer_mask] <- 
-        data$precipitation_ds[spring_summer_mask] * drought_factor
-      data$drought_scaling_factor[spring_summer_mask] <- drought_factor
+    # --- Reduce drought-month precipitation ---
+    drought_mask <- data$SeasonYear == yr & data$Season == "droughtMonths"
+    if (sum(drought_mask) > 0) {
+      data$drought_precipitation_ds[drought_mask] <-
+        data$precipitation_ds[drought_mask] * drought_factor
+      data$drought_scaling_factor[drought_mask] <- drought_factor
     }
     
-    # Redistribute to fall/winter days with precipitation
-    fall_winter_mask <- data$SeasonYear == year & 
-                        data$Season == "fallWinter" & 
-                        data$precipitation_ds > 0
+    # --- Redistribute removed amount to wet-month days that have precipitation ---
+    wet_mask <- data$SeasonYear == yr &
+                data$Season == "wetMonths" &
+                data$precipitation_ds > 0
     
-    if (sum(fall_winter_mask) > 0 && fallWinter_total > 0 && p2shift > 0) {
-      fall_winter_indices <- which(fall_winter_mask)
-      
-      for (i in fall_winter_indices) {
-        day_proportion <- data$precipitation_ds[i] / fallWinter_total
-        added_amount <- p2shift * day_proportion
-        data$drought_precipitation_ds[i] <- data$precipitation_ds[i] + added_amount
-        data$drought_scaling_factor[i] <- data$drought_precipitation_ds[i] / data$precipitation_ds[i]
+    if (sum(wet_mask) > 0 && wetMonths_total > 0 && p2shift > 0) {
+      wet_indices <- which(wet_mask)
+      for (i in wet_indices) {
+        day_proportion <- data$precipitation_ds[i] / wetMonths_total
+        added_amount   <- p2shift * day_proportion
+        data$drought_precipitation_ds[i] <-
+          data$precipitation_ds[i] + added_amount
+        data$drought_scaling_factor[i] <-
+          data$drought_precipitation_ds[i] / data$precipitation_ds[i]
       }
     }
   }
@@ -265,189 +292,195 @@ Please ensure dates are in year-month-day format.")
   cat("Drought simulation applied successfully.\n")
   
   # ===================================================================
-  # STEP 3: Create output dataframe with new column names
+  # STEP 3: Build output data frame
   # ===================================================================
   output_data <- data.frame(
-    Date = data$Date,
-    OriginalPrecipitation = data$precipitation,
+    Date                    = data$Date,
+    OriginalPrecipitation   = data$precipitation,
     DeltaShiftPrecipitation = data$precipitation_ds,
-    OriginalTemperature = data$air_temperature,
-    DeltaShiftTemperature = data$air_temperature_ds,
-    ScenarioPrecipitation = data$drought_precipitation_ds
+    OriginalTemperature     = data$air_temperature,
+    DeltaShiftTemperature   = data$air_temperature_ds,
+    ScenarioPrecipitation   = data$drought_precipitation_ds
   )
   
-  # Write output file
   write.csv(output_data, output_file, row.names = FALSE)
+  cat("Output CSV written to:", output_file, "\n")
   
   # ===================================================================
-  # STEP 4: Calculate and display summary statistics
+  # STEP 4: Summary statistics and console output
   # ===================================================================
-  total_original_precip <- sum(data$precipitation, na.rm = TRUE)
-  total_ds_precip <- sum(data$precipitation_ds, na.rm = TRUE)
-  total_drought_ds_precip <- sum(data$drought_precipitation_ds, na.rm = TRUE)
+  total_original_precip    <- sum(data$precipitation,            na.rm = TRUE)
+  total_ds_precip          <- sum(data$precipitation_ds,         na.rm = TRUE)
+  total_drought_ds_precip  <- sum(data$drought_precipitation_ds, na.rm = TRUE)
+  mean_original_temp       <- mean(data$air_temperature,         na.rm = TRUE)
+  mean_ds_temp             <- mean(data$air_temperature_ds,      na.rm = TRUE)
+  mass_balance_ds          <- abs(total_ds_precip - total_drought_ds_precip)
   
-  mean_original_temp <- mean(data$air_temperature, na.rm = TRUE)
-  mean_ds_temp <- mean(data$air_temperature_ds, na.rm = TRUE)
+  drought_days      <- sum(data$Season == "droughtMonths")
+  drought_wet_days  <- sum(data$Season == "droughtMonths" & data$precipitation_ds > 0)
+  wet_days          <- sum(data$Season == "wetMonths")
+  wet_precip_days   <- sum(data$Season == "wetMonths"     & data$precipitation_ds > 0)
   
-  mass_balance_ds <- abs(total_ds_precip - total_drought_ds_precip)
-  
-  spring_summer_days <- sum(data$Season == "springSummer")
-  fall_winter_days <- sum(data$Season == "fallWinter")
-  spring_summer_precip_days <- sum(data$Season == "springSummer" & data$precipitation_ds > 0)
-  fall_winter_precip_days <- sum(data$Season == "fallWinter" & data$precipitation_ds > 0)
+  spring_factors <- data$drought_scaling_factor[data$Season == "droughtMonths"]
+  winter_factors <- data$drought_scaling_factor[data$Season == "wetMonths" &
+                                                 data$precipitation_ds > 0]
   
   cat("\n=== DROUGHT SIMULATION WITH DELTA SHIFTS SUMMARY ===\n")
-  cat("Input file:", input_file, "\n")
-  cat("Delta shifts file:", delta_file, "\n")
-  cat("Output file:", output_file, "\n")
-  cat("Drought reduction factor:", drought_factor, "\n")
+  cat("Input file:             ", input_file,    "\n")
+  cat("Delta shifts file:      ", delta_file,    "\n")
+  cat("Season definition file: ", season_file,   "\n")
+  cat("Output file:            ", output_file,   "\n")
+  cat("Drought factor:         ", drought_factor, "\n")
   cat("Total records processed:", nrow(output_data), "\n")
   cat("Date range:", as.character(min(data$Date)), "to", as.character(max(data$Date)), "\n")
   cat("Years processed:", min(data$Year), "to", max(data$Year), "\n")
   
-  cat("\n=== DELTA SHIFTS APPLIED ===\n")
-  cat("Original total precipitation:", round(total_original_precip, 4), "\n")
-  cat("Delta-shifted total precipitation:", round(total_ds_precip, 4), "\n")
-  cat("Precipitation change from delta shifts:", round(total_ds_precip - total_original_precip, 4), 
-      "(", round((total_ds_precip - total_original_precip) / total_original_precip * 100, 2), "%)\n")
-  cat("\nOriginal mean temperature:", round(mean_original_temp, 4), "°C\n")
-  cat("Delta-shifted mean temperature:", round(mean_ds_temp, 4), "°C\n")
-  cat("Temperature change from delta shifts:", round(mean_ds_temp - mean_original_temp, 4), "°C\n")
+  cat("\n--- Delta Shifts ---\n")
+  cat("Original total precipitation:       ", round(total_original_precip, 4), "\n")
+  cat("Delta-shifted total precipitation:  ", round(total_ds_precip, 4), "\n")
+  cat("Original mean temperature:          ", round(mean_original_temp, 4), "\n")
+  cat("Delta-shifted mean temperature:     ", round(mean_ds_temp, 4), "\n")
   
-  cat("\n=== DROUGHT SIMULATION RESULTS ===\n")
-  cat("Seasonal breakdown:\n")
-  cat("  Spring/summer days:", spring_summer_days, "(with precip:", spring_summer_precip_days, ")\n")
-  cat("  Fall/winter days:", fall_winter_days, "(with precip:", fall_winter_precip_days, ")\n")
-  
-  cat("\nPrecipitation after drought simulation:\n")
-  cat("  Delta-shifted total:", round(total_ds_precip, 4), "\n")
-  cat("  Drought+delta-shifted total:", round(total_drought_ds_precip, 4), "\n")
-  cat("  Mass balance difference:", round(mass_balance_ds, 6), "\n")
-  
-  if (mass_balance_ds > 0.001) {
-    cat("  Warning: Mass balance error detected.\n")
-  } else {
-    cat("  Mass balance preserved successfully.\n")
-  }
-  
-  # Scaling factor statistics
-  spring_factors <- data$drought_scaling_factor[data$Season == "springSummer"]
-  winter_factors <- data$drought_scaling_factor[data$Season == "fallWinter" & data$precipitation_ds > 0]
-  
-  cat("\nDrought scaling factor statistics:\n")
-  cat("  Spring/summer scaling factor:", round(mean(spring_factors, na.rm = TRUE), 3), "\n")
+  cat("\n--- Drought Simulation ---\n")
+  cat("Drought months (days / wet days):  ", drought_days, "/", drought_wet_days, "\n")
+  cat("Wet months    (days / wet days):   ", wet_days,     "/", wet_precip_days,  "\n")
+  cat("Drought-month scaling factor:      ", round(mean(spring_factors, na.rm = TRUE), 4), "\n")
   if (length(winter_factors) > 0) {
-    cat("  Fall/winter scaling factors - Min:", round(min(winter_factors, na.rm = TRUE), 3),
-        "Max:", round(max(winter_factors, na.rm = TRUE), 3),
-        "Mean:", round(mean(winter_factors, na.rm = TRUE), 3), "\n")
+    cat("Wet-month scaling factor (mean):   ", round(mean(winter_factors, na.rm = TRUE), 4), "\n")
+    cat("Wet-month scaling factor (min/max):",
+        round(min(winter_factors, na.rm = TRUE), 4), "/",
+        round(max(winter_factors, na.rm = TRUE), 4), "\n")
   }
-  
-  cat("\nOutput saved successfully to:", output_file, "\n")
+  cat("Delta-shifted total precipitation: ", round(total_ds_precip, 4), "\n")
+  cat("Scenario total precipitation:      ", round(total_drought_ds_precip, 4), "\n")
+  cat("Mass balance difference:           ", round(mass_balance_ds, 6), "\n")
+  cat("Mass balance preserved (<= 0.001): ", mass_balance_ds <= 0.001, "\n")
   
   # ===================================================================
-  # STEP 5: Create JSON metadata file
+  # STEP 5: Write JSON metadata
   # ===================================================================
-  cat("\nCreating JSON metadata file...\n")
   
-  # Read and store monthly delta shifts data
+  # Store monthly delta shifts
   monthly_deltas <- list()
   for (m in 1:12) {
     monthly_deltas[[paste0("Month_", m)]] <- list(
       PPctChange = delta_shifts$PPctChange[delta_shifts$Month == m],
-      Toffset = delta_shifts$Toffset[delta_shifts$Month == m]
+      Toffset    = delta_shifts$Toffset[delta_shifts$Month == m]
     )
   }
   
-  # Calculate drought scaling factors by year (fall/winter only)
+  # Season definition summary for JSON
+  season_definition_json <- list(
+    drought_months   = as.list(drought_months),
+    wet_months       = as.list(wet_months),
+    prev_year_months = as.list(prev_year_months)
+  )
+  
+  # Drought scaling factors by year
   scaling_by_year <- list()
-  for (year in sort(unique(data$Year))) {
-    year_mask <- data$Year == year & data$Season == "fallWinter"
-    fw_factor <- mean(data$drought_scaling_factor[year_mask], na.rm = TRUE)
-    
+  for (yr in sort(unique(data$Year))) {
+    yr_mask    <- data$Year == yr & data$Season == "wetMonths"
+    fw_factor  <- mean(data$drought_scaling_factor[yr_mask], na.rm = TRUE)
     scaling_by_year[[length(scaling_by_year) + 1]] <- list(
-      year = as.integer(year),
-      fall_winter_factor = round(fw_factor, 6)
+      year              = as.integer(yr),
+      wet_months_factor = round(fw_factor, 6)
     )
   }
   
-  # Create comprehensive metadata structure
   metadata <- list(
     scenario_info = list(
-      scenario_type = "Drought",
-      scenario_name = "Drought Simulation with Delta Shifts",
-      date_created = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
+      scenario_type           = "Drought",
+      scenario_name           = "Drought Simulation with Delta Shifts",
+      date_created            = format(Sys.time(), "%Y-%m-%d %H:%M:%S %Z"),
       drought_reduction_factor = drought_factor
     ),
     input_files = list(
-      input_file = input_file,
-      delta_shifts_source = delta_file
+      input_file         = input_file,
+      delta_shifts_source = delta_file,
+      season_file        = season_file
     ),
     output_files = list(
-      csv_file = output_file,
-      metadata_file = "daily_weather_scenario.json"
+      csv_file      = output_file,
+      metadata_file = "dailyWeatherScenario.json"
     ),
+    season_definition          = season_definition_json,
     monthly_delta_shifts_applied = monthly_deltas,
     summary_statistics = list(
       total_records_processed = nrow(output_data),
-      date_range_start = as.character(min(data$Date)),
-      date_range_end = as.character(max(data$Date)),
-      years_processed_min = min(data$Year),
-      years_processed_max = max(data$Year)
+      date_range_start        = as.character(min(data$Date)),
+      date_range_end          = as.character(max(data$Date)),
+      years_processed_min     = min(data$Year),
+      years_processed_max     = max(data$Year)
     ),
     delta_shifts_results = list(
-      original_total_precipitation = round(total_original_precip, 4),
-      delta_shifted_total_precipitation = round(total_ds_precip, 4),
+      original_total_precipitation        = round(total_original_precip, 4),
+      delta_shifted_total_precipitation   = round(total_ds_precip, 4),
       precipitation_change_from_delta_shifts = round(total_ds_precip - total_original_precip, 4),
-      precipitation_change_percent = round((total_ds_precip - total_original_precip) / total_original_precip * 100, 2),
-      original_mean_temperature = round(mean_original_temp, 4),
-      delta_shifted_mean_temperature = round(mean_ds_temp, 4),
+      precipitation_change_percent        = round((total_ds_precip - total_original_precip) /
+                                                    total_original_precip * 100, 2),
+      original_mean_temperature           = round(mean_original_temp, 4),
+      delta_shifted_mean_temperature      = round(mean_ds_temp, 4),
       temperature_change_from_delta_shifts = round(mean_ds_temp - mean_original_temp, 4)
     ),
     drought_simulation_results = list(
       seasonal_breakdown = list(
-        spring_summer_days = spring_summer_days,
-        spring_summer_precip_days = spring_summer_precip_days,
-        fall_winter_days = fall_winter_days,
-        fall_winter_precip_days = fall_winter_precip_days
+        drought_months_days       = drought_days,
+        drought_months_precip_days = drought_wet_days,
+        wet_months_days           = wet_days,
+        wet_months_precip_days    = wet_precip_days
       ),
       precipitation_totals = list(
-        delta_shifted_total = round(total_ds_precip, 4),
+        delta_shifted_total        = round(total_ds_precip, 4),
         drought_delta_shifted_total = round(total_drought_ds_precip, 4),
-        mass_balance_difference = round(mass_balance_ds, 6),
-        mass_balance_preserved = mass_balance_ds <= 0.001
+        mass_balance_difference    = round(mass_balance_ds, 6),
+        mass_balance_preserved     = mass_balance_ds <= 0.001
       ),
       scaling_factor_statistics = list(
-        spring_summer_scaling_factor = round(mean(spring_factors, na.rm = TRUE), 3),
-        fall_winter_scaling_factor_min = if(length(winter_factors) > 0) round(min(winter_factors, na.rm = TRUE), 3) else NA,
-        fall_winter_scaling_factor_max = if(length(winter_factors) > 0) round(max(winter_factors, na.rm = TRUE), 3) else NA,
-        fall_winter_scaling_factor_mean = if(length(winter_factors) > 0) round(mean(winter_factors, na.rm = TRUE), 3) else NA
+        drought_months_scaling_factor     = round(mean(spring_factors, na.rm = TRUE), 3),
+        wet_months_scaling_factor_min     = if (length(winter_factors) > 0)
+                                              round(min(winter_factors, na.rm = TRUE), 3) else NA,
+        wet_months_scaling_factor_max     = if (length(winter_factors) > 0)
+                                              round(max(winter_factors, na.rm = TRUE), 3) else NA,
+        wet_months_scaling_factor_mean    = if (length(winter_factors) > 0)
+                                              round(mean(winter_factors, na.rm = TRUE), 3) else NA
       )
     ),
     drought_scaling_factors_by_year = scaling_by_year
   )
   
-  # Write JSON file with pretty formatting
-  json_file <- "daily_weather_scenario.json"
+  json_file <- "dailyWeatherScenario.json"
   write_json(metadata, json_file, pretty = TRUE, auto_unbox = TRUE)
   cat("Metadata JSON saved to:", json_file, "\n")
   
   return(output_data)
 }
 
-# Example usage:
-# Basic usage with defaults
-# result <- drought_simulation_with_shifts()
+# ===================================================================
+# Example usage
+# ===================================================================
+# Equivalent to the original hardcoded behaviour (months 3-8 drought,
+# Jan/Feb attributed to previous season-year):
+#
+#   result <- drought_simulation_with_shifts()
+#
+# With custom season file and drought factor:
+#
+#   result <- drought_simulation_with_shifts(
+#     input_file    = "short.csv",
+#     output_file   = "dailyWeatherScenario.csv",
+#     delta_file    = "MonthlyDeltaShifts.csv",
+#     season_file   = "droughtSeasons.csv",
+#     drought_factor = 0.75
+#   )
+# ===================================================================
 
-# Custom parameters
-# result <- drought_simulation_with_shifts(
-#   input_file = "short.csv",
-#   output_file = "daily_weather_scenario.csv",
-#   delta_file = "monthly_delta_shifts.csv",
-#   drought_factor = 0.75
-# )
-
-# Run with default parameters
 cat("=== DROUGHT SIMULATION WITH DELTA SHIFTS FUNCTION LOADED ===\n")
 cat("To use: result <- drought_simulation_with_shifts()\n")
 cat("Or with custom parameters:\n")
-cat("result <- drought_simulation_with_shifts('short.csv', 'daily_weather_scenario.csv', 'monthly_delta_shifts.csv', 0.75)\n")
+cat("result <- drought_simulation_with_shifts(\n")
+cat("  input_file = 'short.csv',\n")
+cat("  output_file = 'dailyWeatherScenario.csv',\n")
+cat("  delta_file = 'MonthlyDeltaShifts.csv',\n")
+cat("  season_file = 'droughtSeasons.csv',\n")
+cat("  drought_factor = 0.75\n")
+cat(")\n")
