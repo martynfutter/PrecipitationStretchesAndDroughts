@@ -17,6 +17,7 @@ R scripts for generating future climate scenarios by modifying precipitation and
 - [Output File Structure](#output-file-structure)
 - [Complete Workflow Examples](#complete-workflow-examples)
 - [Requirements](#requirements)
+- [Acknowledgements](#acknowledgements)
 - [License](#license)
 
 ---
@@ -42,11 +43,28 @@ All transformations preserve mass balance and provide comprehensive metadata tra
 - **`stretch_daily_precipitation.R`**: Generates daily extreme precipitation scenarios with climate change projections
 - **`generate_subdaily_weather_scenario.r`**: Applies daily scenario transformations to subdaily time series
 
-### Data Files
+### Documentation
 
+The `documentation/` directory contains PDF documentation for each script:
+
+- **`SimulateDailyDrought_Documentation.pdf`**: Full documentation for `simulate_daily_drought.r`
+- **`stretchDailyPrecipitation_Documentation.pdf`**: Full documentation for `stretch_daily_precipitation.R`
+- **`GenerateSubDailyWeatherScenario - Documentation.pdf`**: Full documentation for `generate_subdaily_weather_scenario.r`
+
+### Example Files
+
+The `exampleFiles/` directory contains example input data files and pre-generated example outputs:
+
+**Input data files:**
 - **`short.csv`**: Example daily weather data (30 years, 1991-2020)
+- **`daily_weather.csv`**: Alternative example daily weather data (30 years, 1991-2020)
 - **`monthly_delta_shifts.csv`**: Example monthly climate change projections
-- **`exampleFiles/`**: Directory containing example outputs
+- **`droughtSeasons.csv`**: Reference file defining which months are treated as spring/summer (drought) and fall/winter seasons
+- **`short_hourly_demo.csv`**: Example subdaily (hourly) weather data for use with the subdaily scenario script
+
+**Example output directories:**
+- **`exampleFiles/drought/`**: Example outputs from `simulate_daily_drought.r`
+- **`exampleFiles/stretch/`**: Example outputs from `stretch_daily_precipitation.R`
 
 ---
 
@@ -60,16 +78,18 @@ Combines monthly delta shifts (climate change projections) with drought simulati
 
 This script performs a two-stage transformation:
 1. **Stage 1 - Delta Shifts**: Applies monthly precipitation percentage changes and temperature offsets to simulate climate change projections
-2. **Stage 2 - Drought Simulation**: Redistributes spring/summer precipitation to fall/winter months, scaled by a drought factor
+2. **Stage 2 - Drought Simulation**: Redistributes spring/summer precipitation (March-August) to fall/winter months (September-February), scaled by a drought factor
+
+The drought seasons are defined internally: months 3-8 are treated as spring/summer and months 9-2 as fall/winter. The `droughtSeasons.csv` file in `exampleFiles/` documents these season definitions for reference.
 
 #### Parameters
 
 ```r
 drought_simulation_with_shifts(
-  input_file    = "short.csv",                  # Input daily weather data
-  output_file   = "daily_weather_scenario.csv",   # Output CSV file
-  delta_file    = "monthly_delta_shifts.csv",     # Monthly delta shifts
-  drought_factor = 0.75                         # Fraction of spring/summer precipitation retained (0-1)
+  input_file     = "short.csv",                    # Input daily weather data
+  output_file    = "daily_weather_scenario.csv",   # Output CSV file
+  delta_file     = "monthly_delta_shifts.csv",     # Monthly delta shifts
+  drought_factor = 0.75                            # Fraction of spring/summer precipitation retained (0-1)
 )
 ```
 
@@ -78,12 +98,12 @@ drought_simulation_with_shifts(
 **Main input file (e.g., short.csv):**
 - `date`: Date in YYYY-MM-DD format (other common formats also supported)
 - `precipitaition` (or `precipitation`): Daily precipitation values (mm) — scripts handle column name variations case-insensitively
-- `air_temperature` (or `temperature`): Daily air temperature values (°C)
+- `air_temperature` (or `temperature`): Daily air temperature values (degrees C)
 
 **Monthly delta shifts file (e.g., monthly_delta_shifts.csv):**
 - `Month`: Integer 1-12 (January through December)
 - `PPctChange`: Precipitation percent change for each month
-- `Toffset`: Temperature offset in °C for each month
+- `Toffset`: Temperature offset in degrees C for each month
 
 #### Usage Example
 
@@ -92,17 +112,17 @@ source("simulate_daily_drought.r")
 
 # Moderate drought scenario (25% spring/summer reduction)
 result <- drought_simulation_with_shifts(
-  input_file     = "short.csv",
+  input_file     = "exampleFiles/short.csv",
   output_file    = "daily_weather_scenario.csv",
-  delta_file     = "monthly_delta_shifts.csv",
+  delta_file     = "exampleFiles/monthly_delta_shifts.csv",
   drought_factor = 0.75
 )
 
 # Severe drought scenario (50% spring/summer reduction)
 result <- drought_simulation_with_shifts(
-  input_file     = "short.csv",
+  input_file     = "exampleFiles/short.csv",
   output_file    = "severe_drought.csv",
-  delta_file     = "monthly_delta_shifts.csv",
+  delta_file     = "exampleFiles/monthly_delta_shifts.csv",
   drought_factor = 0.5
 )
 ```
@@ -123,29 +143,29 @@ This script performs a two-stage transformation:
 
 ```r
 stretch_precipitation(
-  daily_weather_file   = "daily_weather.csv",             # Input daily weather data
-  monthly_offsets_file = "monthly_delta_shifts.csv",      # Monthly delta shifts
+  daily_weather_file   = "daily_weather.csv",                  # Input daily weather data
+  monthly_offsets_file = "monthly_delta_shifts.csv",           # Monthly delta shifts
   output_file          = "stretched_precipitation_output.csv", # Output CSV file
-  threshold            = 75,                              # Threshold percentile (0-100)
-  stretch_factor       = 20,                              # Maximum stretch percentage (>= 0)
-  initial_params       = c(1.0, 1.0, 1.0, 1.0),          # Initial values for a, b, c, d
-  tolerance            = 0.01                             # Convergence tolerance (1%)
+  threshold            = 75,                                   # Threshold percentile (0-100)
+  stretch_factor       = 20,                                   # Maximum stretch percentage (>= 0)
+  initial_params       = c(1.0, 1.0, 1.0, 1.0),               # Initial values for a, b, c, d
+  tolerance            = 0.01                                  # Convergence tolerance (1%)
 )
 ```
 
-> **Note**: Default input file names for this script (`daily_weather.csv`, `monthly_delta_shifts.csv`) differ from those used by `simulate_daily_drought.r` (`short.csv`, `monthly_delta_shifts.csv`). Update the `CONFIGURATION SECTION` at the top of the script or pass file paths explicitly when calling the function.
+> **Note**: The default input file name for this script (`daily_weather.csv`) differs from the example file used by `simulate_daily_drought.r` (`short.csv`). Update the `CONFIGURATION SECTION` at the top of the script or pass file paths explicitly when calling the function.
 
 #### Input File Formats
 
-**Main input file (e.g., daily_weather.csv):**
+**Main input file (e.g., daily_weather.csv or short.csv):**
 - `date`: Date in YYYY-MM-DD format (other common formats also supported)
 - `precipitation` (or `p`): Precipitation values (mm)
-- `temperature` (or `air_temperature`): Temperature values (°C)
+- `temperature` (or `air_temperature`): Temperature values (degrees C)
 
 **Monthly offsets file (e.g., monthly_delta_shifts.csv):**
 - `Month`: Integer 1-12 representing calendar months
 - `PPctChange`: Precipitation percent change
-- `TOffset`: Temperature offset in °C
+- `TOffset`: Temperature offset in degrees C
 
 **Optional input JSON file:**
 - If a file named `<daily_weather_file_basename>.json` exists in the same directory as the input CSV, its contents are loaded and carried into the output JSON. For example, if `daily_weather_file = "short.csv"`, the script looks for `short.json`.
@@ -155,13 +175,12 @@ stretch_precipitation(
 #### Usage Example
 
 ```r
-# Source the script
 source("stretch_daily_precipitation.R")
 
 # Extreme precipitation intensification scenario
 result <- stretch_precipitation(
-  daily_weather_file   = "short.csv",
-  monthly_offsets_file = "monthly_delta_shifts.csv",
+  daily_weather_file   = "exampleFiles/short.csv",
+  monthly_offsets_file = "exampleFiles/monthly_delta_shifts.csv",
   output_file          = "daily_weather_scenario.csv",
   threshold            = 95,     # 95th percentile threshold
   stretch_factor       = 50      # 50% stretch for extreme events
@@ -169,8 +188,8 @@ result <- stretch_precipitation(
 
 # Moderate extreme event scenario
 result <- stretch_precipitation(
-  daily_weather_file   = "short.csv",
-  monthly_offsets_file = "monthly_delta_shifts.csv",
+  daily_weather_file   = "exampleFiles/short.csv",
+  monthly_offsets_file = "exampleFiles/monthly_delta_shifts.csv",
   output_file          = "moderate_extreme_scenario.csv",
   threshold            = 90,     # 90th percentile
   stretch_factor       = 25      # 25% maximum stretch
@@ -187,7 +206,7 @@ Rscript stretch_daily_precipitation.R <threshold> <stretch_factor>
 Rscript stretch_daily_precipitation.R <threshold> <stretch_factor> <daily_file> <offsets_file> <output_file>
 
 # Example
-Rscript stretch_daily_precipitation.R 95 50 short.csv monthly_delta_shifts.csv daily_weather_scenario.csv
+Rscript stretch_daily_precipitation.R 95 50 exampleFiles/short.csv exampleFiles/monthly_delta_shifts.csv daily_weather_scenario.csv
 ```
 
 #### Methodology
@@ -197,12 +216,12 @@ Rscript stretch_daily_precipitation.R 95 50 short.csv monthly_delta_shifts.csv d
 - **Exponential stretch function**: Smooth transition using optimized parameters a, b, c, d
 - **Formula for z >= threshold (high precipitation)**:
   - `x = (z - t) / (100 - t)`
-  - `p' = p_offset + (p_offset × (s/100) × x^d)`
-- **Formula for z < threshold (low precipitation) — exponential form**:
+  - `p' = p_offset + (p_offset x (s/100) x x^d)`
+- **Formula for z < threshold (low precipitation) - exponential form**:
   - `x = z / t`
-  - `p' = p_offset × exp(-c × (x^a × (1-x)^b))`
+  - `p' = p_offset x exp(-c x (x^a x (1-x)^b))`
   - The exponential form guarantees `p'` is always positive for all parameter values
-- **Mass balance**: Iterative optimization ensures `sum(p') ≈ sum(p_offset)` within tolerance
+- **Mass balance**: Iterative optimization ensures `sum(p') = sum(p_offset)` within tolerance
 - **Optimization**: Nelder-Mead method adjusts parameters a, b, c, d to achieve mass balance
 
 ---
@@ -238,10 +257,10 @@ generate_subdaily_weather_scenario(
 
 #### Input File Format
 
-**Subdaily input file (e.g., short_subdaily.csv):**
-- `DateTime`: Timestamp in `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD HH:MM` format
-- `Precipitation`: Subdaily precipitation values (mm)
-- `Temperature`: Subdaily temperature values (°C)
+**Subdaily input file (e.g., short_hourly_demo.csv):**
+- `DateTime` (or `date_time`): Timestamp in `YYYY-MM-DD HH:MM:SS` or `YYYY-MM-DD HH:MM` format
+- `Precipitation` (or `precipitation`): Subdaily precipitation values (mm)
+- `Temperature` (or `air_temperature`): Subdaily temperature values (degrees C)
 
 **Daily scenario file (from `simulate_daily_drought.r`):**
 - `Date`: Date in YYYY-MM-DD format
@@ -261,10 +280,10 @@ result <- generate_subdaily_weather_scenario()
 
 # Custom parameters
 result <- generate_subdaily_weather_scenario(
-  subdaily_file     = "hourly_weather.csv",
+  subdaily_file     = "exampleFiles/short_hourly_demo.csv",
   daily_shifts_file = "dailyWeatherScenario.csv",
-  output_csv        = "hourlyWeatherScenario.csv",
-  output_json       = "hourlyWeatherScenario.json",
+  output_csv        = "subDailyWeatherScenario.csv",
+  output_json       = "subDailyWeatherScenario.json",
   daily_json_file   = "dailyWeatherScenario.json"
 )
 ```
@@ -278,9 +297,9 @@ The subdaily scenario generation applies the daily transformations proportionall
 - Matches to corresponding daily scenario
 - For subdaily timesteps with precipitation > 0:
   - Calculates daily ratio: `daily_delta_ratio = DailyDeltaShift / DailyOriginal`
-  - Applies to subdaily: `SubdailyDeltaShift = SubdailyOriginal × daily_delta_ratio`
+  - Applies to subdaily: `SubdailyDeltaShift = SubdailyOriginal x daily_delta_ratio`
   - Calculates scenario ratio: `daily_scenario_ratio = DailyScenario / DailyOriginal`
-  - Applies to subdaily: `SubdailyScenario = SubdailyOriginal × daily_scenario_ratio`
+  - Applies to subdaily: `SubdailyScenario = SubdailyOriginal x daily_scenario_ratio`
 
 **For Temperature:**
 - Calculates daily temperature adjustment: `adjustment = DailyDeltaShift - DailyOriginal`
@@ -314,16 +333,18 @@ This approach ensures that:
 
 ## Input Data Files
 
-### short.csv
+All example input data files are located in the `exampleFiles/` directory.
 
-Example climate data file containing daily precipitation and temperature observations.
+### short.csv / daily_weather.csv
+
+Example climate data files containing daily precipitation and temperature observations.
 
 **Format:**
 - `date`: Date in YYYY-MM-DD format
-- `precipitaition`: Daily precipitation values (note: spelling variation in column name — scripts handle this case-insensitively)
-- `air_temperature`: Daily air temperature values in °C
+- `precipitation` (note: `short.csv` uses the column name `precipitaition` — scripts handle this spelling variation case-insensitively)
+- `air_temperature`: Daily air temperature values in degrees C
 
-**Data Range:** Contains 10,958 rows of daily observations spanning 30 years (1991-2020)
+**Data Range:** Both files contain 10,958 rows of daily observations spanning 30 years (1991-2020)
 
 ### monthly_delta_shifts.csv
 
@@ -332,7 +353,7 @@ Example monthly climate change delta values for precipitation and temperature ad
 **Format:**
 - `Month`: Integer 1-12 (January through December)
 - `PPctChange`: Precipitation percent change for each month
-- `Toffset`: Temperature offset in °C for each month
+- `Toffset`: Temperature offset in degrees C for each month
 
 **Example values:**
 ```
@@ -350,6 +371,26 @@ Month,PPctChange,Toffset
 11,10,1
 12,10,1
 ```
+
+### droughtSeasons.csv
+
+Reference file documenting the seasonal definitions used by `simulate_daily_drought.r`. The script treats months 3-8 as spring/summer (drought) and months 9-2 as fall/winter (receiving redistributed precipitation). January and February are attributed to the previous hydrological year's fall/winter season.
+
+**Format:**
+- `month`: Integer 1-12
+- `droughtFlag`: 1 = spring/summer (drought) month, 0 = fall/winter month
+- `addToPreviousYear`: 1 = month is attributed to the previous hydrological year's fall/winter season, 0 = no adjustment
+
+### short_hourly_demo.csv
+
+Example subdaily (hourly) weather data for use with `generate_subdaily_weather_scenario.r`.
+
+**Format:**
+- `date_time`: Timestamp in `YYYY-MM-DD HH:MM` format
+- `precipitation`: Hourly precipitation values (mm)
+- `air_temperature`: Hourly temperature values (degrees C)
+
+**Data Range:** Contains hourly observations covering the same 30-year period as the daily data files (262,992 rows)
 
 ---
 
@@ -373,6 +414,8 @@ Month,PPctChange,Toffset
 - Transformation results (mass balance verification)
 - Drought scaling factors by year
 
+See `exampleFiles/drought/` for example outputs.
+
 ### stretch_daily_precipitation.R Outputs
 
 **CSV Output Columns:**
@@ -395,6 +438,10 @@ Month,PPctChange,Toffset
 - Temperature results (original mean, shifted mean, mean change)
 - Data summary (total days processed, date range)
 
+See `exampleFiles/stretch/` for example outputs.
+
+> **Note on column compatibility**: The stretch script output columns (`date`, `precipitation`, `p_offset`, `stretched_precipitation`, etc.) differ from the column names expected by `generate_subdaily_weather_scenario.r`. A renaming step is required when chaining these scripts — see [Example 3](#example-3-extreme-precipitation-scenario-daily--subdaily) below.
+
 ### Subdaily Scenario Outputs
 
 **CSV Output Columns:**
@@ -415,22 +462,22 @@ Month,PPctChange,Toffset
 
 ## Complete Workflow Examples
 
-### Example 1: Drought Scenario (Daily → Subdaily)
+### Example 1: Drought Scenario (Daily to Subdaily)
 
 ```r
 # Step 1: Generate daily drought scenario
 source("simulate_daily_drought.r")
 daily_result <- drought_simulation_with_shifts(
-  input_file     = "short.csv",
+  input_file     = "exampleFiles/short.csv",
   output_file    = "daily_weather_scenario.csv",
-  delta_file     = "monthly_delta_shifts.csv",
+  delta_file     = "exampleFiles/monthly_delta_shifts.csv",
   drought_factor = 0.75  # 25% spring/summer reduction
 )
 
 # Step 2: Apply to subdaily data
 source("generate_subdaily_weather_scenario.r")
 subdaily_result <- generate_subdaily_weather_scenario(
-  subdaily_file     = "short_subdaily.csv",
+  subdaily_file     = "exampleFiles/short_hourly_demo.csv",
   daily_shifts_file = "daily_weather_scenario.csv",
   output_csv        = "subdaily_weather_scenario.csv",
   output_json       = "subdaily_weather_scenario.json"
@@ -443,15 +490,15 @@ subdaily_result <- generate_subdaily_weather_scenario(
 # Generate daily extreme precipitation scenario
 source("stretch_daily_precipitation.R")
 daily_result <- stretch_precipitation(
-  daily_weather_file   = "short.csv",
-  monthly_offsets_file = "monthly_delta_shifts.csv",
+  daily_weather_file   = "exampleFiles/short.csv",
+  monthly_offsets_file = "exampleFiles/monthly_delta_shifts.csv",
   output_file          = "daily_weather_scenario.csv",
   threshold            = 95,
   stretch_factor       = 50
 )
 ```
 
-### Example 3: Extreme Precipitation Scenario (Daily → Subdaily)
+### Example 3: Extreme Precipitation Scenario (Daily to Subdaily)
 
 The stretch script output CSV columns differ from what `generate_subdaily_weather_scenario.r` expects. A column-renaming step is required before passing stretch output to the subdaily script. The stretch script's JSON output can, however, be passed directly to the subdaily script via `daily_json_file`.
 
@@ -459,8 +506,8 @@ The stretch script output CSV columns differ from what `generate_subdaily_weathe
 # Step 1: Generate daily extreme precipitation scenario
 source("stretch_daily_precipitation.R")
 stretch_result <- stretch_precipitation(
-  daily_weather_file   = "short.csv",
-  monthly_offsets_file = "monthly_delta_shifts.csv",
+  daily_weather_file   = "exampleFiles/short.csv",
+  monthly_offsets_file = "exampleFiles/monthly_delta_shifts.csv",
   output_file          = "stretch_daily_raw.csv",
   threshold            = 95,
   stretch_factor       = 50
@@ -480,7 +527,7 @@ write.csv(stretch_daily, "dailyWeatherScenario.csv", row.names = FALSE)
 # The stretch JSON (stretch_daily_raw.json) can be passed directly as daily_json_file
 source("generate_subdaily_weather_scenario.r")
 subdaily_result <- generate_subdaily_weather_scenario(
-  subdaily_file     = "short_subdaily.csv",
+  subdaily_file     = "exampleFiles/short_hourly_demo.csv",
   daily_shifts_file = "dailyWeatherScenario.csv",
   output_csv        = "subDailyWeatherScenario.csv",
   output_json       = "subDailyWeatherScenario.json",
@@ -496,20 +543,24 @@ source("stretch_daily_precipitation.R")
 
 # Scenario 1: Moderate drought
 drought_moderate <- drought_simulation_with_shifts(
+  input_file     = "exampleFiles/short.csv",
   output_file    = "moderate_drought.csv",
+  delta_file     = "exampleFiles/monthly_delta_shifts.csv",
   drought_factor = 0.75
 )
 
 # Scenario 2: Severe drought
 drought_severe <- drought_simulation_with_shifts(
+  input_file     = "exampleFiles/short.csv",
   output_file    = "severe_drought.csv",
+  delta_file     = "exampleFiles/monthly_delta_shifts.csv",
   drought_factor = 0.5
 )
 
 # Scenario 3: Extreme precipitation
 extreme_precip <- stretch_precipitation(
-  daily_weather_file   = "short.csv",
-  monthly_offsets_file = "monthly_delta_shifts.csv",
+  daily_weather_file   = "exampleFiles/short.csv",
+  monthly_offsets_file = "exampleFiles/monthly_delta_shifts.csv",
   output_file          = "extreme_precip.csv",
   threshold            = 95,
   stretch_factor       = 50
@@ -519,11 +570,13 @@ extreme_precip <- stretch_precipitation(
 source("generate_subdaily_weather_scenario.r")
 
 subdaily_moderate <- generate_subdaily_weather_scenario(
+  subdaily_file     = "exampleFiles/short_hourly_demo.csv",
   daily_shifts_file = "moderate_drought.csv",
   output_csv        = "subdaily_moderate_drought.csv"
 )
 
 subdaily_severe <- generate_subdaily_weather_scenario(
+  subdaily_file     = "exampleFiles/short_hourly_demo.csv",
   daily_shifts_file = "severe_drought.csv",
   output_csv        = "subdaily_severe_drought.csv"
 )
@@ -576,6 +629,15 @@ All required packages are automatically installed when running the scripts if th
 - Mass balance verification is performed and reported in JSON metadata
 - Convergence metrics are tracked for optimization-based methods (stretch script)
 - Summary statistics are calculated and reported for validation
+
+---
+
+## Acknowledgements
+
+This work was partially funded by:
+
+- The **FORMAS/JPI Water FESTiVAL** project
+- The **FORMAS PUDDLEJUMP** project
 
 ---
 
